@@ -1,11 +1,11 @@
 // ==UserScript==
-// @name         GGA — Reintentar con Enter
+// @name         gga-mod
 // @namespace    https://github.com/will-quinones/userscripts
-// @version      1.0.0
-// @description  Recupera lo escrito al reintentar una oración con Enter o con el botón.
-// @match        https://lessons.globalgrowth.academy/lessons/*
-// @updateURL    https://raw.githubusercontent.com/will-quinones/userscripts/main/gga-reintentar/gga-reintentar.user.js
-// @downloadURL  https://raw.githubusercontent.com/will-quinones/userscripts/main/gga-reintentar/gga-reintentar.user.js
+// @version      1.1.0
+// @description  Mejoras para Global Growth Academy. En las lecciones, Enter permite reintentar sin perder lo escrito.
+// @match        https://*.globalgrowth.academy/*
+// @updateURL    https://raw.githubusercontent.com/will-quinones/userscripts/main/gga-mod/gga-mod.user.js
+// @downloadURL  https://raw.githubusercontent.com/will-quinones/userscripts/main/gga-mod/gga-mod.user.js
 // @run-at       document-start
 // @grant        none
 // ==/UserScript==
@@ -13,13 +13,18 @@
 (() => {
     'use strict';
 
+    // El atajo pertenece solo a las lecciones, incluso al navegar sin recargar.
+    function isLesson() {
+        return location.hostname === 'lessons.globalgrowth.academy' && location.pathname.startsWith('/lessons/');
+    }
+
     const fields = 'input:not([type]), input[type="text"], textarea';
     const buttons = 'button, [role="button"], a';
     const drafts = new WeakMap();
     let latest;
 
     window.addEventListener('input', ({ target }) => {
-        if (!target.matches?.(fields) || target.form?.querySelector('input[type="password"]')) return;
+        if (!isLesson() || !target.matches?.(fields) || target.form?.querySelector('input[type="password"]')) return;
         latest = { field: target, value: target.value, url: location.href };
         // La oración conserva su contenedor aunque la app reemplace el input por texto.
         for (let node = target.parentElement; node && node !== document.body; node = node.parentElement) {
@@ -42,7 +47,7 @@
     }
 
     window.addEventListener('keydown', event => {
-        if (event.key !== 'Enter' || event.isComposing || event.altKey || event.ctrlKey ||
+        if (event.key !== 'Enter' || !isLesson() || event.isComposing || event.altKey || event.ctrlKey ||
             event.metaKey || event.shiftKey) return;
         const focused = document.activeElement;
         let button = focused?.closest(buttons);
@@ -58,6 +63,7 @@
     }, true);
 
     window.addEventListener('click', event => {
+        if (!isLesson()) return;
         const button = event.target.closest?.(buttons);
         if (!isRetry(button)) return;
         const match = findDraft(button);
