@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         gga-mod
 // @namespace    https://github.com/will-quinones/userscripts
-// @version      1.1.0
-// @description  Mejoras para Global Growth Academy. En las lecciones, Enter permite reintentar sin perder lo escrito.
+// @version      1.2.0
+// @description  En las lecciones de GGA, usa Enter para reintentar sin perder lo escrito o avanzar con Siguiente.
 // @match        https://*.globalgrowth.academy/*
 // @updateURL    https://raw.githubusercontent.com/will-quinones/userscripts/main/gga-mod/gga-mod.user.js
 // @downloadURL  https://raw.githubusercontent.com/will-quinones/userscripts/main/gga-mod/gga-mod.user.js
@@ -38,6 +38,14 @@
             button.textContent.trim().toLowerCase() === 'reintentar' && button.getClientRects().length;
     }
 
+    function isNext(button) {
+        const label = button.getAttribute('aria-label') || button.textContent;
+        return /^siguiente\s*→?$/i.test(label.trim()) &&
+            !button.closest(':disabled, [aria-disabled="true"], [inert]') &&
+            button.checkVisibility({ visibilityProperty: true, opacityProperty: true }) &&
+            getComputedStyle(button).pointerEvents !== 'none';
+    }
+
     function findDraft(button) {
         for (let node = button.parentElement; node && node !== document.body; node = node.parentElement) {
             const draft = drafts.get(node);
@@ -53,8 +61,13 @@
         let button = focused?.closest(buttons);
         if (!isRetry(button)) {
             if (button || (focused !== document.body && focused !== latest?.field)) return;
-            button = [...document.querySelectorAll(buttons)].find(candidate =>
+            const candidates = [...document.querySelectorAll(buttons)];
+            button = candidates.find(candidate =>
                 isRetry(candidate) && latest && findDraft(candidate)?.draft === latest);
+            if (!button && (focused === document.body || focused?.readOnly || focused?.disabled) &&
+                !focused?.isContentEditable) {
+                button = candidates.find(isNext);
+            }
         }
         if (!button) return;
         event.preventDefault();
