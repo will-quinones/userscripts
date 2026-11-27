@@ -6,6 +6,7 @@ Personal Tampermonkey userscripts, each auto-updating via `@updateURL`.
 
 | Script | Site | What it does |
 |--------|------|--------------|
+| [gga-mod](gga-mod/) | globalgrowth.academy | Academy-wide enhancements. In lessons, retry with Enter and keep the typed answer. |
 | [tatoeba-flashcards](tatoeba-flashcards/) | tatoeba.org | Anki-style flashcards over Tatoeba's filtered search (ES ↔ EN), with profiles + Gist config sync. |
 | [udemy-media-keys](udemy-media-keys/) | udemy.com | Media keys control the course video (±5s, play/pause). |
 | [youtube-media-keys](youtube-media-keys/) | youtube.com | Media keys control the YouTube video (±5s, play/pause). |
