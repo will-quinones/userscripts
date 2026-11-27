@@ -90,13 +90,13 @@ fi
 if command -v gh >/dev/null 2>&1; then
   PREV_GH="$(gh api user --jq .login 2>/dev/null || true)"
   restore_gh() {
-    if [ -n "${PREV_GH:-}" ] && [ "$PREV_GH" != "willcas36" ]; then
+    if [ -n "${PREV_GH:-}" ] && [ "$PREV_GH" != "will-quinones" ]; then
       gh auth switch -u "$PREV_GH" -h github.com >/dev/null 2>&1 || true
       echo "Restored gh account -> $PREV_GH" >&2
     fi
   }
   trap restore_gh EXIT
-  gh auth switch -u willcas36 -h github.com >/dev/null 2>&1 || true
+  gh auth switch -u will-quinones -h github.com >/dev/null 2>&1 || true
 fi
 
 # Syntax gate.
