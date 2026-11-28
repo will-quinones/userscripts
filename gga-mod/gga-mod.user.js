@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         gga-mod
 // @namespace    https://github.com/will-quinones/userscripts
-// @version      1.2.0
-// @description  En las lecciones de GGA, usa Enter para reintentar sin perder lo escrito o avanzar con Siguiente.
+// @version      1.3.0
+// @description  Recupera el progreso al recargar una lección y usa Enter para reintentar o avanzar.
 // @match        https://*.globalgrowth.academy/*
 // @updateURL    https://raw.githubusercontent.com/will-quinones/userscripts/main/gga-mod/gga-mod.user.js
 // @downloadURL  https://raw.githubusercontent.com/will-quinones/userscripts/main/gga-mod/gga-mod.user.js
@@ -22,6 +22,113 @@
     const buttons = 'button, [role="button"], a';
     const drafts = new WeakMap();
     let latest;
+
+    // GGA mantiene el paso y las respuestas en React; guardar el HTML no restaura
+    // ese estado. Solo tomamos una instantánea al salir y la usamos al recargar.
+    const checkpointKey = 'gga-mod:reload:v1';
+    const textExercises = new Set(['fill', 'shortanswer', 'mcq', 'vocab']);
+
+    function visit(fiber, callback, path = '0') {
+        callback(fiber, path);
+        let index = 0;
+        for (let child = fiber.child; child; child = child.sibling) {
+            visit(child, callback, `${path}.${index++}`);
+        }
+    }
+
+    function lessonState() {
+        if (!isLesson() || !document.querySelector('main') || !document.querySelector('footer')) return;
+        const root = document.getElementById('root');
+        const key = root && Object.keys(root).find(name => name.startsWith('__reactContainer$'));
+        const tree = root?.[key]?.stateNode?.current;
+        if (!tree) return;
+        let result;
+        visit(tree, fiber => {
+            if (typeof fiber.type !== 'function') return;
+            const block = fiber.memoizedProps?.block;
+            if (result && block === result.steps[result.step] && !result.exercise) {
+                result.exercise = fiber;
+            }
+            for (let hook = fiber.memoizedState; hook; hook = hook.next) {
+                const lesson = hook.memoizedState;
+                if (!Array.isArray(lesson?.steps)) continue;
+                // En el componente de lección siguen: carga, error, paso y respuestas.
+                const position = hook.next?.next?.next;
+                const answers = position?.next;
+                const step = position?.memoizedState;
+                if (!Number.isInteger(step) || !lesson.steps[step] || !position.queue?.dispatch ||
+                    !answers?.queue?.dispatch || !answers.memoizedState || Array.isArray(answers.memoizedState)) continue;
+                result = { steps: lesson.steps, step, position, answers };
+                break;
+            }
+        });
+        return result;
+    }
+
+    function exerciseFields(state, callback) {
+        if (!state.exercise || !textExercises.has(state.steps[state.step].type)) return;
+        visit(state.exercise, (fiber, path) => {
+            if (typeof fiber.type !== 'function') return;
+            let index = 0;
+            for (let hook = fiber.memoizedState; hook; hook = hook.next, index++) {
+                if (hook.queue?.dispatch) callback(`${path}:${fiber.type.name}:${index}`, hook);
+            }
+        });
+    }
+
+    function signature(state) {
+        // Los índices de los componentes solo son válidos para la misma compilación y contenido.
+        return JSON.stringify([document.querySelector('script[type="module"][src]')?.src, state.steps]);
+    }
+
+    if (location.hostname === 'lessons.globalgrowth.academy') {
+        let pending;
+        function save() {
+            try {
+                if (pending) return;
+                sessionStorage.removeItem(checkpointKey);
+                const state = lessonState();
+                if (!state) return;
+                const values = {};
+                exerciseFields(state, (key, hook) => { values[key] = hook.memoizedState; });
+                sessionStorage.setItem(checkpointKey, JSON.stringify({
+                    url: location.href, signature: signature(state), step: state.step,
+                    answers: state.answers.memoizedState, values,
+                }));
+            } catch { /* El navegador puede bloquear el almacenamiento de sesión. */ }
+        }
+        window.addEventListener('pagehide', save);
+        try {
+            const saved = JSON.parse(sessionStorage.getItem(checkpointKey));
+            if (performance.getEntriesByType('navigation')[0]?.type === 'reload' && saved?.url === location.href) {
+                pending = saved;
+            } else sessionStorage.removeItem(checkpointKey);
+        } catch { /* Sin una instantánea legible, la lección inicia normalmente. */ }
+        if (pending) {
+            let moved = false;
+            const observer = new MutationObserver(() => {
+                const state = lessonState();
+                if (!state) return;
+                if (signature(state) === pending.signature && state.steps[pending.step]) {
+                    if (!moved) {
+                        moved = true;
+                        state.answers.queue.dispatch(pending.answers);
+                        state.position.queue.dispatch(pending.step);
+                        if (state.step !== pending.step) return;
+                    }
+                    if (state.step === pending.step) {
+                        exerciseFields(state, (key, hook) => {
+                            if (Object.hasOwn(pending.values, key)) hook.queue.dispatch(pending.values[key]);
+                        });
+                    }
+                }
+                pending = null;
+                observer.disconnect();
+                sessionStorage.removeItem(checkpointKey);
+            });
+            observer.observe(document, { childList: true, subtree: true, characterData: true });
+        }
+    }
 
     window.addEventListener('input', ({ target }) => {
         if (!isLesson() || !target.matches?.(fields) || target.form?.querySelector('input[type="password"]')) return;
