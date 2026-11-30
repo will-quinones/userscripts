@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         gga-mod
 // @namespace    https://github.com/will-quinones/userscripts
-// @version      1.4.0
-// @description  Conserva el progreso al recargar o volver a una lección y usa Enter para reintentar o avanzar.
+// @version      1.5.0
+// @description  Conserva el progreso y el estado de los ejercicios al recargar o volver a una lección, y usa Enter para reintentar, avanzar o enviar.
 // @match        https://*.globalgrowth.academy/*
 // @updateURL    https://raw.githubusercontent.com/will-quinones/userscripts/main/gga-mod/gga-mod.user.js
 // @downloadURL  https://raw.githubusercontent.com/will-quinones/userscripts/main/gga-mod/gga-mod.user.js
@@ -26,7 +26,11 @@
     // GGA guarda el paso y las respuestas solo en el estado de React. Conservamos una
     // instantánea por lección en esta pestaña y la aplicamos al recargar o volver atrás.
     const progressKey = 'gga-mod:progress:v1';
-    const textExercises = new Set(['fill', 'shortanswer', 'mcq', 'vocab']);
+    const savedExercises = new Set([
+        'vocab', 'mcq', 'fill', 'speaking', 'matching', 'ordering',
+        'classification', 'sentencebuilder', 'writing', 'timeline',
+        'shortanswer', 'audionotes', 'annotation', 'forum', 'exitticket',
+    ]);
     const signatures = new WeakMap();
     let activePath = location.pathname;
 
@@ -81,7 +85,7 @@
     }
 
     function exerciseFields(state, callback) {
-        if (!state.exercise || !textExercises.has(state.steps[state.step].type)) return;
+        if (!state.exercise || !savedExercises.has(state.steps[state.step].type)) return;
         visit(state.exercise, (fiber, path) => {
             if (typeof fiber.type !== 'function') return;
             let index = 0;
@@ -89,6 +93,41 @@
                 if (hook.queue?.dispatch) callback(`${path}:${fiber.type.name}:${index}`, hook);
             }
         });
+    }
+
+    // Descarta estados con objetos del navegador (voces, audio, nodos) que JSON no puede reconstruir.
+    function serializable(value) {
+        if (value === null || typeof value === 'string' || typeof value === 'boolean') return true;
+        if (typeof value === 'number') return Number.isFinite(value);
+        if (typeof value !== 'object') return false;
+        if (Object.prototype.toString.call(value) === '[object Set]') return [...value].every(serializable);
+        if (Array.isArray(value)) return value.every(serializable);
+        const prototype = Object.getPrototypeOf(value);
+        if (prototype !== null && Object.getPrototypeOf(prototype) !== null) return false;
+        return Object.values(value).every(serializable);
+    }
+
+    // Algunos ejercicios usan Set; JSON lo convertiría en un objeto vacío.
+    function encode(value) {
+        if (Object.prototype.toString.call(value) === '[object Set]') return { __ggaSet: [...value] };
+        if (Array.isArray(value)) return value.map(encode);
+        if (value && typeof value === 'object') {
+            const result = {};
+            for (const key of Object.keys(value)) result[key] = encode(value[key]);
+            return result;
+        }
+        return value;
+    }
+
+    function decode(value) {
+        if (Array.isArray(value)) return value.map(decode);
+        if (value && typeof value === 'object') {
+            if (Array.isArray(value.__ggaSet)) return new Set(value.__ggaSet);
+            const result = {};
+            for (const key of Object.keys(value)) result[key] = decode(value[key]);
+            return result;
+        }
+        return value;
     }
 
     function lessonPath(state) {
@@ -145,7 +184,9 @@
                 const path = lessonPath(state);
                 activePath = path;
                 const values = {};
-                exerciseFields(state, (key, hook) => { values[key] = hook.memoizedState; });
+                exerciseFields(state, (key, hook) => {
+                    if (serializable(hook.memoizedState)) values[key] = encode(hook.memoizedState);
+                });
                 const data = {
                     signature: signature(state), step: state.step,
                     answers: state.answers.memoizedState, values,
@@ -175,7 +216,7 @@
             if (pending) {
                 if (state.step === pending.step) {
                     exerciseFields(state, (key, hook) => {
-                        if (Object.hasOwn(pending.values, key)) hook.queue.dispatch(pending.values[key]);
+                        if (Object.hasOwn(pending.values, key)) hook.queue.dispatch(decode(pending.values[key]));
                     });
                     pending = null;
                 }
@@ -185,16 +226,23 @@
             if (restoredFor === state.lesson) return false;
             restoredFor = state.lesson;
             const saved = readProgress()[path];
-            if (!saved || !(saved.step > 0) || saved.signature !== signature(state) || !state.steps[saved.step]) return false;
+            if (!saved || saved.signature !== signature(state) || !state.steps[saved.step]) return false;
             pending = { ...saved, path };
             state.answers.queue.dispatch(saved.answers);
             if (state.step !== saved.step) state.position.queue.dispatch(saved.step);
             // React puede no emitir mutaciones si la salida no cambia; reintenta aplicar el paso.
+            const target = pending;
             let tries = 0;
             setTimeout(function poll() {
-                if (!pending) return;
+                if (pending !== target) return;
                 handleState();
-                if (pending && ++tries < 20) setTimeout(poll, 50);
+                if (pending !== target) return;
+                if (++tries < 20) setTimeout(poll, 50);
+                else {
+                    // Si la lección cambió de estructura, no bloquees los guardados futuros.
+                    pending = null;
+                    scheduleSave();
+                }
             }, 50);
             return true;
         }
@@ -236,6 +284,13 @@
             getComputedStyle(button).pointerEvents !== 'none';
     }
 
+    function isSend(button) {
+        return button && button.textContent.trim().toLowerCase() === 'enviar' &&
+            !button.matches(':disabled, [aria-disabled="true"]') &&
+            button.checkVisibility({ visibilityProperty: true, opacityProperty: true }) &&
+            getComputedStyle(button).pointerEvents !== 'none';
+    }
+
     function findDraft(button) {
         for (let node = button.parentElement; node && node !== document.body; node = node.parentElement) {
             const draft = drafts.get(node);
@@ -248,16 +303,26 @@
         if (event.key !== 'Enter' || !isLesson() || event.isComposing || event.altKey || event.ctrlKey ||
             event.metaKey || event.shiftKey) return;
         const focused = document.activeElement;
-        let button = focused?.closest(buttons);
-        if (!isRetry(button)) {
-            if (button || (focused !== document.body && focused !== latest?.field)) return;
-            const candidates = [...document.querySelectorAll(buttons)];
+        const focusedButton = focused?.closest?.(buttons);
+        const candidates = [...document.querySelectorAll(buttons)];
+        let button = isRetry(focusedButton) ? focusedButton : null;
+        if (!button && !focusedButton && (focused === document.body || focused === latest?.field)) {
             button = candidates.find(candidate =>
                 isRetry(candidate) && latest && findDraft(candidate)?.draft === latest);
-            if (!button && (focused === document.body || focused?.readOnly || focused?.disabled) &&
-                !focused?.isContentEditable) {
-                button = candidates.find(isNext);
+        }
+        if (!button) {
+            const send = candidates.find(isSend);
+            const rating = focusedButton && /^[1-5]$/.test(focusedButton.textContent.trim());
+            const inExercise = focusedButton
+                ? focusedButton === send || rating
+                : focused === document.body || focused === latest?.field || focused?.tagName === 'TEXTAREA';
+            if (send && inExercise && focused?.tagName !== 'INPUT' && !focused?.isContentEditable) {
+                button = send;
             }
+        }
+        if (!button && (focused === document.body || focused?.readOnly || focused?.disabled) &&
+            !focused?.isContentEditable) {
+            button = candidates.find(isNext);
         }
         if (!button) return;
         event.preventDefault();
