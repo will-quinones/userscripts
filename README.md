@@ -6,7 +6,7 @@ Personal Tampermonkey userscripts, each auto-updating via `@updateURL`.
 
 | Script | Site | What it does |
 |--------|------|--------------|
-| [gga-mod](gga-mod/) | globalgrowth.academy | Academy-wide enhancements. In lessons, use Enter to retry, advance or send, keep the typed answer, and resume progress and exercise state after a reload or back/forward. |
+| [gga-mod](gga-mod/) | globalgrowth.academy | Academy-wide enhancements. In lessons, use Enter to retry, advance, send or complete, keep the typed answer, and resume progress and exercise state after a reload or back/forward. |
 | [tatoeba-flashcards](tatoeba-flashcards/) | tatoeba.org | Anki-style flashcards over Tatoeba's filtered search (ES ↔ EN), with profiles + Gist config sync. |
 | [udemy-media-keys](udemy-media-keys/) | udemy.com | Media keys control the course video (±5s, play/pause). |
 | [youtube-media-keys](youtube-media-keys/) | youtube.com | Media keys control the YouTube video (±5s, play/pause). |

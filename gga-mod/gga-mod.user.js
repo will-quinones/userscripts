@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         gga-mod
 // @namespace    https://github.com/will-quinones/userscripts
-// @version      1.5.0
-// @description  Conserva el progreso y el estado de los ejercicios al recargar o volver a una lección, y usa Enter para reintentar, avanzar o enviar.
+// @version      1.6.0
+// @description  Conserva el progreso y el estado de los ejercicios al recargar o volver a una lección, y usa Enter para reintentar, avanzar, enviar o completar.
 // @match        https://*.globalgrowth.academy/*
 // @updateURL    https://raw.githubusercontent.com/will-quinones/userscripts/main/gga-mod/gga-mod.user.js
 // @downloadURL  https://raw.githubusercontent.com/will-quinones/userscripts/main/gga-mod/gga-mod.user.js
@@ -291,6 +291,14 @@
             getComputedStyle(button).pointerEvents !== 'none';
     }
 
+    function isComplete(button) {
+        const label = button.getAttribute('aria-label') || button.textContent;
+        return /^✓?\s*completar$/i.test(label.trim()) &&
+            !button.closest(':disabled, [aria-disabled="true"], [inert]') &&
+            button.checkVisibility({ visibilityProperty: true, opacityProperty: true }) &&
+            getComputedStyle(button).pointerEvents !== 'none';
+    }
+
     function findDraft(button) {
         for (let node = button.parentElement; node && node !== document.body; node = node.parentElement) {
             const draft = drafts.get(node);
@@ -322,7 +330,7 @@
         }
         if (!button && (focused === document.body || focused?.readOnly || focused?.disabled) &&
             !focused?.isContentEditable) {
-            button = candidates.find(isNext);
+            button = candidates.find(candidate => isNext(candidate) || isComplete(candidate));
         }
         if (!button) return;
         event.preventDefault();
