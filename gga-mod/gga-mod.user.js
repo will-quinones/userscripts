@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         gga-mod
 // @namespace    https://github.com/will-quinones/userscripts
-// @version      1.3.0
-// @description  Recupera el progreso al recargar una lección y usa Enter para reintentar o avanzar.
+// @version      1.4.0
+// @description  Conserva el progreso al recargar o volver a una lección y usa Enter para reintentar o avanzar.
 // @match        https://*.globalgrowth.academy/*
 // @updateURL    https://raw.githubusercontent.com/will-quinones/userscripts/main/gga-mod/gga-mod.user.js
 // @downloadURL  https://raw.githubusercontent.com/will-quinones/userscripts/main/gga-mod/gga-mod.user.js
@@ -23,21 +23,30 @@
     const drafts = new WeakMap();
     let latest;
 
-    // GGA mantiene el paso y las respuestas en React; guardar el HTML no restaura
-    // ese estado. Solo tomamos una instantánea al salir y la usamos al recargar.
-    const checkpointKey = 'gga-mod:reload:v1';
+    // GGA guarda el paso y las respuestas solo en el estado de React. Conservamos una
+    // instantánea por lección en esta pestaña y la aplicamos al recargar o volver atrás.
+    const progressKey = 'gga-mod:progress:v1';
     const textExercises = new Set(['fill', 'shortanswer', 'mcq', 'vocab']);
+    const signatures = new WeakMap();
+    let activePath = location.pathname;
 
     function visit(fiber, callback, path = '0') {
-        callback(fiber, path);
+        if (callback(fiber, path) === false) return false;
         let index = 0;
         for (let child = fiber.child; child; child = child.sibling) {
-            visit(child, callback, `${path}.${index++}`);
+            if (visit(child, callback, `${path}.${index++}`) === false) return false;
         }
     }
 
+    function hasDispatch(fiber) {
+        for (let hook = fiber.memoizedState; hook; hook = hook.next) {
+            if (hook.queue?.dispatch) return true;
+        }
+        return false;
+    }
+
     function lessonState() {
-        if (!isLesson() || !document.querySelector('main') || !document.querySelector('footer')) return;
+        if (!document.querySelector('main') || !document.querySelector('footer')) return;
         const root = document.getElementById('root');
         const key = root && Object.keys(root).find(name => name.startsWith('__reactContainer$'));
         const tree = root?.[key]?.stateNode?.current;
@@ -45,10 +54,6 @@
         let result;
         visit(tree, fiber => {
             if (typeof fiber.type !== 'function') return;
-            const block = fiber.memoizedProps?.block;
-            if (result && block === result.steps[result.step] && !result.exercise) {
-                result.exercise = fiber;
-            }
             for (let hook = fiber.memoizedState; hook; hook = hook.next) {
                 const lesson = hook.memoizedState;
                 if (!Array.isArray(lesson?.steps)) continue;
@@ -58,8 +63,18 @@
                 const step = position?.memoizedState;
                 if (!Number.isInteger(step) || !lesson.steps[step] || !position.queue?.dispatch ||
                     !answers?.queue?.dispatch || !answers.memoizedState || Array.isArray(answers.memoizedState)) continue;
-                result = { steps: lesson.steps, step, position, answers };
-                break;
+                result = { fiber, lesson, steps: lesson.steps, step, position, answers };
+                return false;
+            }
+        });
+        if (!result) return;
+        // _c recibe el bloque y lo pasa al ejercicio; el estado editable vive en el ejercicio.
+        visit(result.fiber, fiber => {
+            if (result.exercise) return false;
+            if (typeof fiber.type !== 'function') return;
+            if (fiber.memoizedProps?.block === result.steps[result.step] && hasDispatch(fiber)) {
+                result.exercise = fiber;
+                return false;
             }
         });
         return result;
@@ -76,58 +91,126 @@
         });
     }
 
+    function lessonPath(state) {
+        if (typeof state.lesson.slug === 'string' && state.lesson.slug) return `/lessons/${state.lesson.slug}`;
+        return isLesson() ? location.pathname : activePath;
+    }
+
     function signature(state) {
+        let value = signatures.get(state.lesson);
+        if (value) return value;
         // Los índices de los componentes solo son válidos para la misma compilación y contenido.
-        return JSON.stringify([document.querySelector('script[type="module"][src]')?.src, state.steps]);
+        const text = `${document.querySelector('script[type="module"][src]')?.src}\n${JSON.stringify(state.steps)}`;
+        let hash = 2166136261;
+        for (let i = 0; i < text.length; i++) {
+            hash ^= text.charCodeAt(i);
+            hash = Math.imul(hash, 16777619);
+        }
+        value = (hash >>> 0).toString(36);
+        signatures.set(state.lesson, value);
+        return value;
+    }
+
+    function readProgress() {
+        try { return JSON.parse(sessionStorage.getItem(progressKey)) || {}; } catch { return {}; }
+    }
+
+    function writeProgress(all) {
+        try { sessionStorage.setItem(progressKey, JSON.stringify(all)); } catch { /* El navegador puede bloquear el almacenamiento de sesión. */ }
+    }
+
+    function isCompleted() {
+        return [...document.querySelectorAll('h1')].some(heading => heading.textContent.includes('Lección completada'));
+    }
+
+    function isAdmin() {
+        return location.pathname.startsWith('/admin/');
     }
 
     if (location.hostname === 'lessons.globalgrowth.academy') {
         let pending;
+        let restoredFor;
+        let saveTimer;
+
         function save() {
             try {
-                if (pending) return;
-                sessionStorage.removeItem(checkpointKey);
+                if (pending || isAdmin()) return;
+                const all = readProgress();
+                if (isCompleted()) {
+                    if (all[activePath]) { delete all[activePath]; writeProgress(all); }
+                    return;
+                }
                 const state = lessonState();
                 if (!state) return;
+                const path = lessonPath(state);
+                activePath = path;
                 const values = {};
                 exerciseFields(state, (key, hook) => { values[key] = hook.memoizedState; });
-                sessionStorage.setItem(checkpointKey, JSON.stringify({
-                    url: location.href, signature: signature(state), step: state.step,
+                const data = {
+                    signature: signature(state), step: state.step,
                     answers: state.answers.memoizedState, values,
-                }));
-            } catch { /* El navegador puede bloquear el almacenamiento de sesión. */ }
+                };
+                const serialized = JSON.stringify(data);
+                if (all[path] && JSON.stringify(all[path]) === serialized) return;
+                delete all[path];
+                all[path] = data;
+                const keys = Object.keys(all);
+                for (let i = 0; i < keys.length - 20; i++) delete all[keys[i]];
+                writeProgress(all);
+            } catch { /* Sin una instantánea legible, la lección inicia normalmente. */ }
         }
-        window.addEventListener('pagehide', save);
-        try {
-            const saved = JSON.parse(sessionStorage.getItem(checkpointKey));
-            if (performance.getEntriesByType('navigation')[0]?.type === 'reload' && saved?.url === location.href) {
-                pending = saved;
-            } else sessionStorage.removeItem(checkpointKey);
-        } catch { /* Sin una instantánea legible, la lección inicia normalmente. */ }
-        if (pending) {
-            let moved = false;
-            const observer = new MutationObserver(() => {
-                const state = lessonState();
-                if (!state) return;
-                if (signature(state) === pending.signature && state.steps[pending.step]) {
-                    if (!moved) {
-                        moved = true;
-                        state.answers.queue.dispatch(pending.answers);
-                        state.position.queue.dispatch(pending.step);
-                        if (state.step !== pending.step) return;
-                    }
-                    if (state.step === pending.step) {
-                        exerciseFields(state, (key, hook) => {
-                            if (Object.hasOwn(pending.values, key)) hook.queue.dispatch(pending.values[key]);
-                        });
-                    }
+
+        function scheduleSave() {
+            if (saveTimer) return;
+            saveTimer = setTimeout(() => { saveTimer = null; save(); }, 250);
+        }
+
+        function handleState() {
+            if (isAdmin()) return false;
+            const state = lessonState();
+            if (!state) return false;
+            const path = lessonPath(state);
+            activePath = path;
+            if (pending && pending.path !== path) pending = null;
+            if (pending) {
+                if (state.step === pending.step) {
+                    exerciseFields(state, (key, hook) => {
+                        if (Object.hasOwn(pending.values, key)) hook.queue.dispatch(pending.values[key]);
+                    });
+                    pending = null;
                 }
-                pending = null;
-                observer.disconnect();
-                sessionStorage.removeItem(checkpointKey);
-            });
-            observer.observe(document, { childList: true, subtree: true, characterData: true });
+                return true;
+            }
+            // Cada montaje de la lección decide una sola vez si recupera su instantánea.
+            if (restoredFor === state.lesson) return false;
+            restoredFor = state.lesson;
+            const saved = readProgress()[path];
+            if (!saved || !(saved.step > 0) || saved.signature !== signature(state) || !state.steps[saved.step]) return false;
+            pending = { ...saved, path };
+            state.answers.queue.dispatch(saved.answers);
+            if (state.step !== saved.step) state.position.queue.dispatch(saved.step);
+            // React puede no emitir mutaciones si la salida no cambia; reintenta aplicar el paso.
+            let tries = 0;
+            setTimeout(function poll() {
+                if (!pending) return;
+                handleState();
+                if (pending && ++tries < 20) setTimeout(poll, 50);
+            }, 50);
+            return true;
         }
+
+        new MutationObserver(() => {
+            try {
+                if (!handleState()) scheduleSave();
+            } catch { /* La estructura interna de GGA puede cambiar. */ }
+        }).observe(document, { childList: true, subtree: true, characterData: true });
+
+        // popstate llega con la URL ya cambiada; se guarda la lección aún montada.
+        window.addEventListener('pagehide', save);
+        window.addEventListener('popstate', save);
+        window.addEventListener('click', save, true);
+        window.addEventListener('input', scheduleSave, true);
+        try { handleState(); } catch { /* La lección aún no está montada. */ }
     }
 
     window.addEventListener('input', ({ target }) => {
